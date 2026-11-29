@@ -6,10 +6,9 @@ may do with a task depends on their project role and on the task itself, not onl
 
 ## Status
 
-Every route now goes through a global `PoliciesGuard` that builds the user's CASL ability and denies by
-default. It replaces the old roles guard. The checks are still type-level only ("can this user update some
-task?"), because the guard runs before a task is loaded. Record checks and filtered lists are next: for now
-a user who passes the type check, like the outsider, can still change tasks in projects they are not in.
+The access rules are now enforced on every request. A global guard denies every route without a policy, the service
+checks each real task against the rules, lists are filtered with the same rules, and members may only change
+the fields their rules allow. Tasks a user cannot see answer 404, like tasks that do not exist.
 
 ## Requirements
 
@@ -28,16 +27,10 @@ use another port). In a second terminal:
 ```
 curl.exe -i localhost:3000/
 curl.exe -i -H "x-user-id: 4" localhost:3000/tasks
-curl.exe -i -X PATCH -H "x-user-id: 3" -H "Content-Type: application/json" -d "@requests/status-done.json" localhost:3000/tasks/1
-curl.exe -i -X POST -H "x-user-id: 3" -H "Content-Type: application/json" -d "@requests/new-task.json" localhost:3000/tasks
-curl.exe -i -X POST -H "x-user-id: 2" -H "Content-Type: application/json" -d "@requests/new-task.json" localhost:3000/tasks
-curl.exe -i -X DELETE -H "x-user-id: 2" localhost:3000/tasks/2
-curl.exe -i -H "x-user-id: 1" localhost:3000/reports/stats
 ```
 
-The member gets 403 on `POST` (no create rule) and the owner 201. The owner may now delete task 2 in their
-own project. `/reports/stats` has no policy, so it is 403 even for the admin. On Windows, `curl.exe` skips
-the PowerShell `curl` alias. On macOS and Linux, type `curl` instead.
+On Windows, `curl.exe` skips the PowerShell `curl` alias. On macOS and Linux, type `curl` instead. More
+requests are in "Try it" below.
 
 ## The x-user-id header
 
@@ -71,8 +64,8 @@ The data lives in memory. Every restart brings the seed data back.
 | Method | Path | Notes |
 |---|---|---|
 | `GET` | `/` | public, returns `Hello World!` |
-| `GET` | `/tasks` | policy `read Task`; optional `?status=TODO`, `IN_PROGRESS` or `DONE` |
-| `GET` | `/tasks/:id` | policy `read Task`; 404 if the task does not exist |
+| `GET` | `/tasks` | policy `read Task`; only tasks you may read; optional `?status=TODO`, `IN_PROGRESS` or `DONE` |
+| `GET` | `/tasks/:id` | policy `read Task`; 404 if the task does not exist or you may not read it |
 | `POST` | `/tasks` | policy `create Task`; body `{ "title", "projectId", "assigneeId"? }`, starts as `TODO` |
 | `PATCH` | `/tasks/:id` | policy `update Task`; any of `title`, `status`, `assigneeId`; only sent fields change |
 | `DELETE` | `/tasks/:id` | policy `delete Task`; returns the deleted task |
@@ -94,14 +87,37 @@ A global `ValidationPipe` with `whitelist` and `forbidNonWhitelisted` answers 40
    handler with `@CurrentAbility()`) and runs the route's `@CheckPolicies(...)` handlers.
 3. A route with no `@CheckPolicies(...)` is refused with 403 "No policy on this route". `@Public()` routes
    skip both guards.
+4. The guard runs before any task is loaded, so it can only ask "can this user update *some* task?". The
+   service then loads the real task and checks it with `subject('Task', { ...task })`:
+   - cannot `read` it: 404 `Task not found`, the same body as a missing task;
+   - can read it but cannot `update` or `delete` it: 403;
+   - `PATCH` also checks every sent field, so a member who sends `assigneeId` gets 403 and nothing changes;
+   - `POST` builds the new task field by field on the server and checks `create` on it before saving.
+5. `GET /tasks` keeps only the tasks the user may `read`, so a list never shows more than single reads would.
+6. The service throws CASL's `ForbiddenError`. It is not an `HttpException`, so `ForbiddenErrorFilter` turns
+   it into a 403 response (without it, Nest would answer 500).
 
-Both guards are registered as `APP_GUARD` in `AppModule`, `FakeUserGuard` first.
+The guards, the filter and the `ValidationPipe` are all registered in `AppModule` (`APP_GUARD`,
+`APP_FILTER`, `APP_PIPE`), with `FakeUserGuard` before `PoliciesGuard`.
 
 ```ts
 @Patch(':id')
 @CheckPolicies((a) => a.can('update', 'Task'))
-update(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateTaskDto) { ... }
+update(
+  @CurrentAbility() ability: AppAbility,
+  @Param('id', ParseIntPipe) id: number,
+  @Body() dto: UpdateTaskDto,
+) {
+  return this.tasksService.update(ability, id, dto);
+}
 ```
+
+### 404 or 403?
+
+- **404**: the user may not read the task. Hidden and missing tasks look the same, so ids from other
+  projects do not leak.
+- **403**: the user may read the task but not do this to it (an archived task, someone else's task, a field
+  they may not change), or the route itself is refused by the guard before any task is read.
 
 ## Access rules
 
@@ -136,6 +152,41 @@ an ability without a user id throws.
 npm test
 ```
 
+## Try it
+
+Restart the API to get the seed data back between runs.
+
+```
+# no header: 401
+curl.exe -i localhost:3000/tasks
+
+# the outsider sees only task 4; a "Website" task is 404 for them
+curl.exe -i -H "x-user-id: 4" localhost:3000/tasks
+curl.exe -i -H "x-user-id: 4" localhost:3000/tasks/1
+
+# the member marks their own task as done (200), but not the owner's task (403)
+curl.exe -i -X PATCH -H "x-user-id: 3" -H "Content-Type: application/json" -d "@requests/status-done.json" localhost:3000/tasks/1
+curl.exe -i -X PATCH -H "x-user-id: 3" -H "Content-Type: application/json" -d "@requests/status-done.json" localhost:3000/tasks/2
+
+# field rule: the member may not reassign (403), the owner may (200)
+curl.exe -i -X PATCH -H "x-user-id: 3" -H "Content-Type: application/json" -d "@requests/assignee-2.json" localhost:3000/tasks/1
+curl.exe -i -X PATCH -H "x-user-id: 2" -H "Content-Type: application/json" -d "@requests/assignee-2.json" localhost:3000/tasks/1
+
+# nobody can move a task to another project: 400 from validation
+curl.exe -i -X PATCH -H "x-user-id: 1" -H "Content-Type: application/json" -d "@requests/project-2.json" localhost:3000/tasks/1
+
+# the owner creates a task (201), the member may not (403)
+curl.exe -i -X POST -H "x-user-id: 2" -H "Content-Type: application/json" -d "@requests/new-task.json" localhost:3000/tasks
+curl.exe -i -X POST -H "x-user-id: 3" -H "Content-Type: application/json" -d "@requests/new-task.json" localhost:3000/tasks
+
+# archived tasks are locked for the owner (403), not for the admin (200)
+curl.exe -i -X DELETE -H "x-user-id: 2" localhost:3000/tasks/3
+curl.exe -i -X DELETE -H "x-user-id: 1" localhost:3000/tasks/3
+
+# a route with no policy: 403 for everyone
+curl.exe -i -H "x-user-id: 1" localhost:3000/reports/stats
+```
+
 ## CASL playground
 
 ```
@@ -161,7 +212,8 @@ false
 ```
 src/
   auth/     FakeUserGuard, @Public(), @CurrentUser()
-  casl/     ability types and factory, PoliciesGuard, @CheckPolicies(), @CurrentAbility()
+  casl/     ability types and factory, PoliciesGuard, ForbiddenErrorFilter, @CheckPolicies(),
+            @CurrentAbility()
   data/     types and seed data
   users/    UsersService: users and project memberships
   tasks/    controller, service and DTOs

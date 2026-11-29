@@ -1,5 +1,5 @@
 import { Module, ValidationPipe } from '@nestjs/common';
-import { APP_GUARD, APP_PIPE } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, APP_PIPE } from '@nestjs/core';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { FakeUserGuard } from './auth/fake-user.guard.js';
@@ -8,6 +8,7 @@ import { UsersModule } from './users/users.module.js';
 import { CaslModule } from './casl/casl.module.js';
 import { PoliciesGuard } from './casl/policies.guard.js';
 import { ReportsController } from './reports/reports.controller.js';
+import { ForbiddenErrorFilter } from './casl/forbidden-error.filter.js';
 
 @Module({
   imports: [UsersModule, TasksModule, CaslModule],
@@ -23,6 +24,7 @@ import { ReportsController } from './reports/reports.controller.js';
     },
     { provide: APP_GUARD, useClass: FakeUserGuard },
     { provide: APP_GUARD, useClass: PoliciesGuard },
+    { provide: APP_FILTER, useClass: ForbiddenErrorFilter },
   ],
 })
 export class AppModule {}

@@ -1,6 +1,8 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenError, subject } from '@casl/ability';
 import { SEED_TASKS } from '../data/seed.js';
 import type { Task } from '../data/types.js';
+import type { AppAbility } from '../casl/app-ability.js';
 import { CreateTaskDto } from './dto/create-task.dto.js';
 import { UpdateTaskDto } from './dto/update-task.dto.js';
 
@@ -15,15 +17,22 @@ export class TasksService {
     this.nextId = this.tasks.length + 1;
   }
 
-  findAll(status?: string) {
-    return this.tasks.filter((t) => !status || t.status === status);
+  findAll(ability: AppAbility, status?: string) {
+    return this.tasks.filter(
+      (t) =>
+        ability.can('read', subject('Task', { ...t })) &&
+        (!status || t.status === status),
+    );
   }
 
-  findOne(id: number) {
-    return this.byId(id);
+  findOne(ability: AppAbility, id: number) {
+    const task = this.byId(id);
+    if (ability.cannot('read', subject('Task', { ...task })))
+      throw new NotFoundException('Task not found');
+    return task;
   }
 
-  create(dto: CreateTaskDto, userId: number) {
+  create(ability: AppAbility, dto: CreateTaskDto, userId: number) {
     const task: Task = {
       id: this.nextId,
       title: dto.title,
@@ -33,21 +42,40 @@ export class TasksService {
       assigneeId: dto.assigneeId ?? null,
       createdById: userId,
     };
+    ForbiddenError.from(ability).throwUnlessCan(
+      'create',
+      subject('Task', { ...task }),
+    );
     this.nextId++;
     this.tasks.push(task);
     return task;
   }
 
-  update(id: number, dto: UpdateTaskDto) {
-    const task = this.byId(id);
+  update(ability: AppAbility, id: number, dto: UpdateTaskDto) {
+    const task = this.findOne(ability, id);
+    ForbiddenError.from(ability).throwUnlessCan(
+      'update',
+      subject('Task', { ...task }),
+    );
+    for (const [field, value] of Object.entries(dto))
+      if (value !== undefined)
+        ForbiddenError.from(ability).throwUnlessCan(
+          'update',
+          subject('Task', { ...task }),
+          field,
+        );
     // copy only the fields the client really sent
     const sent = Object.entries(dto).filter(([, value]) => value !== undefined);
     Object.assign(task, Object.fromEntries(sent));
     return task;
   }
 
-  remove(id: number) {
-    const task = this.byId(id);
+  remove(ability: AppAbility, id: number) {
+    const task = this.findOne(ability, id);
+    ForbiddenError.from(ability).throwUnlessCan(
+      'delete',
+      subject('Task', { ...task }),
+    );
     this.tasks = this.tasks.filter((t) => t.id !== id);
     return task;
   }
