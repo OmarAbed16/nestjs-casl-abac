@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { SEED_MEMBERSHIPS, SEED_USERS } from '../data/seed.js';
-import type { CurrentUserData, Membership, User } from '../data/types.js';
+import type { CurrentUserData, Membership, Role, User } from '../data/types.js';
 
 @Injectable()
 export class UsersService {
@@ -21,5 +21,10 @@ export class UsersService {
       role: user.role,
       memberships: this.memberships.filter((m) => m.userId === user.id),
     };
+  }
+
+  setRole(id: number, role: Role) {
+    const user = this.users.find((u) => u.id === id);
+    if (user) user.role = role;
   }
 }

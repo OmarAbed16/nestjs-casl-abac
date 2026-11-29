@@ -1,14 +1,21 @@
 # nestjs-casl-abac
 
-A small Team Tasks REST API built with NestJS, to try out attribute-based access control (ABAC) with
-[CASL](https://casl.js.org). Users belong to projects, projects have tasks, and the goal is that what a user
-may do with a task depends on their project role and on the task itself, not only on a global role.
+A small Team Tasks REST API built with NestJS that shows attribute-based access control (ABAC) with
+[CASL](https://casl.js.org). Users belong to projects, projects have tasks, and what a user may do with a
+task depends on their project role and on the task itself (its project, its assignee, whether it is
+archived), not only on a global role.
 
-## Status
+## Features
 
-The access rules are now enforced on every request. A global guard denies every route without a policy, the service
-checks each real task against the rules, lists are filtered with the same rules, and members may only change
-the fields their rules allow. Tasks a user cannot see answer 404, like tasks that do not exist.
+- Tasks CRUD on in-memory seed data: users, projects, memberships and tasks
+- A fake `x-user-id` header in place of a real login
+- One CASL ability per request, built from the user's global role and project memberships
+- A global policies guard that refuses every route without a policy
+- Record checks in the service: 404 for tasks you cannot see, 403 for tasks you can see but not change
+- Lists filtered with the same rules as single reads
+- Field rules: members may change only `title` and `status` of their own tasks
+- CASL's `ForbiddenError` mapped to a clean 403
+- Unit tests for the rules, end-to-end tests for every user on every route
 
 ## Requirements
 
@@ -144,13 +151,7 @@ What that means for the seed users:
   them. No creating, deleting or reassigning.
 - **outsider** sees only task 4 in "Mobile App", which they own.
 
-`src/casl/casl-ability.factory.spec.ts` checks this as a grid of 28 user / action / task (/ field) rows,
-plus two more tests: the stored task is what gets checked (not a copy the client could change), and building
-an ability without a user id throws.
-
-```
-npm test
-```
+The rules are covered by tests, see "Tests" below.
 
 ## Try it
 
@@ -187,6 +188,24 @@ curl.exe -i -X DELETE -H "x-user-id: 1" localhost:3000/tasks/3
 curl.exe -i -H "x-user-id: 1" localhost:3000/reports/stats
 ```
 
+## Tests
+
+```
+npm test
+npm run test:e2e
+```
+
+- **Unit** (`src/casl/casl-ability.factory.spec.ts`): a grid of 28 user / action / task (/ field) rows for
+  the ability factory, plus two more tests: the stored task is what gets checked (not a copy the client could
+  change), and building an ability without a user id throws.
+- **End to end** (`test/tasks.e2e-spec.ts`): boots the whole app and sends every route as each of the four
+  users and with no header, checking the status code (200, 201, 400, 401, 403 or 404). It also checks the
+  filtered lists for each user, that `x-user-id: abc` and `x-user-id: 99` get 401, that a mixed body
+  (`status` plus `assigneeId`) from the member changes nothing, that a hidden task and a missing task return
+  the same body, and that an admin who is demoted to `MEMBER` loses access on the very next request.
+
+Each e2e test builds a fresh app, so every test starts from the seed data.
+
 ## CASL playground
 
 ```
@@ -218,6 +237,7 @@ src/
   users/    UsersService: users and project memberships
   tasks/    controller, service and DTOs
   reports/  a route with no policy, to show deny by default
+test/       end-to-end tests
 requests/   JSON bodies for curl
 scratch/    CASL playground
 ```
@@ -230,3 +250,104 @@ scratch/    CASL playground
 | `npm run build` | compiles the app into `dist/` |
 | `npm test` | runs the unit tests once (Vitest) |
 | `npm run test:e2e` | runs the end-to-end tests once |
+
+## Security notes
+
+Things worth keeping in mind when this pattern moves into a real app.
+
+1. **Check the record, not only the type.** A guard runs before the record is loaded, so it can only ask
+   "can I update *some* task?". Check the real record in the service.
+2. **Use `subject()` only on objects the server builds:** records from your data, or a new task built field
+   by field. Never pass the raw request body.
+3. **Filter lists with the same rules,** and counts, search and exports too. With a database, put the rules
+   inside the query.
+4. **Deny by default, and map `ForbiddenError` to 403.** A route with no policy is refused. CASL's
+   `ForbiddenError` is not an `HttpException`, so without the filter Nest answers 500.
+5. **Put `cannot` last, and know what `manage all` grants.** CASL uses the last rule that matches, so a
+   `cannot` above a matching `can` does nothing. `manage` matches every action, even ones added later.
+6. **Swapping in real auth:** the login guard should fill `request.user` the same way and run before the
+   policies guard. Register it as an `APP_GUARD` in `AppModule`, listed before `PoliciesGuard`. Not with
+   `app.useGlobalGuards()` and not request-scoped: Nest runs those after every normal `APP_GUARD`.
+7. Never build an ability without a user id (the factory throws). A rule like `{ assigneeId: undefined }`
+   matches records that have no `assigneeId` at all.
+8. Once a record is read, a user who may not see it gets 404, with the same body as a missing record. The
+   guard's 403 comes before any record is read, so it is the same for every id.
+9. In CASL v7, empty conditions `{}` mean "no conditions" (the rule matches every task).
+10. No empty-list **write** rules. A rule with conditions still says yes to a type check, so
+    `can('create', 'Task', { projectId: { $in: [] } })` would let the guard pass. That is why the factory
+    wraps the write rules in `if (ownerOf.length)` and `if (memberOf.length)`. A read rule with an empty list
+    is safe: the list is empty and a single task is 404.
+11. Build the ability per request, from data read on every request. Not from a login token, and not from a
+    cache: both keep old permissions after a role change. The "demoted admin" e2e test covers this.
+12. Register filters and pipes in `AppModule` (`APP_FILTER`, `APP_PIPE`), not in `main.ts`, so the e2e tests
+    get them too.
+13. Avoid a class-level policy on a controller with write methods. A new method with no decorator would get
+    it and fail open for readers.
+14. If a request can change a field that a condition uses, check the record before AND after the change, or
+    block that field. Here `projectId` is blocked by the DTO and `assigneeId` by the field rule. Check
+    everything before you change anything. The "after" object must use only the fields the client really
+    sent: every DTO field is a key, even when it was not sent, so a plain `{ ...task, ...dto }` writes
+    `undefined` over `assigneeId`, and a member's valid `{"status":"DONE"}` gets a false 403.
+
+    ```ts
+    ForbiddenError.from(ability).throwUnlessCan(
+      'update',
+      subject('Task', { ...task }),
+    );
+    const changes = Object.fromEntries(
+      Object.entries(dto).filter(([, v]) => v !== undefined),
+    );
+    ForbiddenError.from(ability).throwUnlessCan(
+      'update',
+      subject('Task', { ...task, ...changes }),
+    );
+    ```
+
+15. Rules made only of plain JSON values (like these) can be saved as data and loaded back with the same
+    answers. Function conditions cannot (see "Saving rules as data" below).
+16. Field rules also work for reading, with `permittedFieldsOf` from `@casl/ability/extra`. Give it a
+    `fieldsFrom` that lists every field for rules with no field list, or it returns nothing for them.
+17. Field rules check **which** fields a user may change, not **which values**. The owner may set
+    `assigneeId` to any number, even a user who is not in the project. To allow only project members, check
+    the new value in the service, or check the task after the change (item 14).
+
+### Saving rules as data
+
+This project builds rules in code and never stores them. Rules made only of plain JSON values (strings,
+numbers, booleans, null, arrays) can be saved with `JSON.stringify(ability.rules)` and loaded back with
+`createMongoAbility(JSON.parse(json))`. For the four seed users, the loaded abilities give the same answer on
+all 28 checks of the unit-test grid; `fields`, `inverted` and the `.because()` reason survive.
+
+A rule that uses a JavaScript function, a `RegExp` object or a `Date` does not survive JSON. Never load rules
+from a place users can write to without checking them.
+
+## Adding a second subject
+
+Real apps have more than one subject. Add it to the union, then give it rules:
+
+```ts
+export type AppSubjects =
+  | 'Task'
+  | (Task & ForcedSubject<'Task'>)
+  | 'Project'
+  | (Project & ForcedSubject<'Project'>)
+  | 'all';
+
+// in the factory, for owners
+can('update', 'Project', { id: { $in: ownerOf } });
+```
+
+And one unit-test row, for example `['owner update project 1', owner, 'update', { ...P1 }, true]`, with
+`const [P1] = SEED_PROJECTS;`. The test loop labels every object as a `Task`, so first add `Project` to the
+`Row` type (`Task | Project | 'Task'`), and label a project as a `Project`:
+
+```ts
+const target =
+  typeof task === 'string'
+    ? task
+    : 'projectId' in task
+      ? subject('Task', { ...task })
+      : subject('Project', { ...task });
+```
+
+`manage all` covers the new subject by itself: the admin can update any project with no new rule.
