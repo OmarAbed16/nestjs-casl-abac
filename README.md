@@ -6,9 +6,9 @@ may do with a task depends on their project role and on the task itself, not onl
 
 ## Status
 
-Requests are validated, and `DELETE /tasks/:id` is limited to global admins by a classic roles guard. That
-guard shows the limit of role checks: the owner of "Website" cannot delete a task in their own project, and
-any user can still change any task. `scratch/playground.ts` tries the CASL rules that will replace it.
+The access rules are written as a CASL ability factory and covered by unit tests (see "Access rules"
+below). They are not wired into the HTTP layer yet: `DELETE /tasks/:id` is still behind a classic roles guard
+that only lets global admins through, and any user can still change any task.
 
 ## Requirements
 
@@ -82,6 +82,39 @@ A global `ValidationPipe` with `whitelist` and `forbidNonWhitelisted` answers 40
   `assigneeId` (integer, or `null` to unassign). `null` for `title` or `status` is refused.
 - `projectId` is not accepted on `PATCH`: moving a task to another project is not a feature.
 
+## Access rules
+
+`src/casl/casl-ability.factory.ts` builds one CASL ability per user from their global role and project
+memberships:
+
+| Rule | Who | What |
+|---|---|---|
+| - | global `ADMIN` | `manage all`: every action on every task, archived ones included |
+| R1 | project members and owners | read tasks in their projects |
+| R2 | project members and owners | update only `title` and `status` of tasks assigned to them, in their projects |
+| R3 | project owners | create, update and delete tasks in projects they own |
+| R4 | everyone but the admin | no update or delete on archived tasks ("Archived tasks are locked") |
+
+R4 comes last on purpose: CASL uses the last rule that matches, so a `cannot` placed above a matching `can`
+would do nothing. The write rules are only added when the user has at least one project, and the factory
+throws if it gets a user without an id.
+
+What that means for the seed users:
+
+- **admin** can do everything.
+- **owner** reads all "Website" tasks and creates, updates and deletes them, except the archived task 3.
+- **member** reads all "Website" tasks and may change `title` and `status` of task 1, which is assigned to
+  them. No creating, deleting or reassigning.
+- **outsider** sees only task 4 in "Mobile App", which they own.
+
+`src/casl/casl-ability.factory.spec.ts` checks this as a grid of 28 user / action / task (/ field) rows,
+plus two more tests: the stored task is what gets checked (not a copy the client could change), and building
+an ability without a user id throws.
+
+```
+npm test
+```
+
 ## CASL playground
 
 ```
@@ -107,6 +140,7 @@ false
 ```
 src/
   auth/    FakeUserGuard, RolesGuard, @Public(), @Roles(), @CurrentUser()
+  casl/    ability types, ability factory and its unit tests
   data/    types and seed data
   users/   UsersService: users and project memberships
   tasks/   controller, service and DTOs

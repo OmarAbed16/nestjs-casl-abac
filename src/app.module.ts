@@ -5,9 +5,10 @@ import { AppService } from './app.service.js';
 import { FakeUserGuard } from './auth/fake-user.guard.js';
 import { TasksModule } from './tasks/tasks.module.js';
 import { UsersModule } from './users/users.module.js';
+import { CaslModule } from './casl/casl.module.js';
 
 @Module({
-  imports: [UsersModule, TasksModule],
+  imports: [UsersModule, TasksModule, CaslModule],
   controllers: [AppController],
   providers: [
     AppService,
