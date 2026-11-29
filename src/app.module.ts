@@ -6,10 +6,12 @@ import { FakeUserGuard } from './auth/fake-user.guard.js';
 import { TasksModule } from './tasks/tasks.module.js';
 import { UsersModule } from './users/users.module.js';
 import { CaslModule } from './casl/casl.module.js';
+import { PoliciesGuard } from './casl/policies.guard.js';
+import { ReportsController } from './reports/reports.controller.js';
 
 @Module({
   imports: [UsersModule, TasksModule, CaslModule],
-  controllers: [AppController],
+  controllers: [AppController, ReportsController],
   providers: [
     AppService,
     {
@@ -20,6 +22,7 @@ import { CaslModule } from './casl/casl.module.js';
       }),
     },
     { provide: APP_GUARD, useClass: FakeUserGuard },
+    { provide: APP_GUARD, useClass: PoliciesGuard },
   ],
 })
 export class AppModule {}

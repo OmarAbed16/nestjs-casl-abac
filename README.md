@@ -6,9 +6,10 @@ may do with a task depends on their project role and on the task itself, not onl
 
 ## Status
 
-The access rules are written as a CASL ability factory and covered by unit tests (see "Access rules"
-below). They are not wired into the HTTP layer yet: `DELETE /tasks/:id` is still behind a classic roles guard
-that only lets global admins through, and any user can still change any task.
+Every route now goes through a global `PoliciesGuard` that builds the user's CASL ability and denies by
+default. It replaces the old roles guard. The checks are still type-level only ("can this user update some
+task?"), because the guard runs before a task is loaded. Record checks and filtered lists are next: for now
+a user who passes the type check, like the outsider, can still change tasks in projects they are not in.
 
 ## Requirements
 
@@ -28,12 +29,15 @@ use another port). In a second terminal:
 curl.exe -i localhost:3000/
 curl.exe -i -H "x-user-id: 4" localhost:3000/tasks
 curl.exe -i -X PATCH -H "x-user-id: 3" -H "Content-Type: application/json" -d "@requests/status-done.json" localhost:3000/tasks/1
+curl.exe -i -X POST -H "x-user-id: 3" -H "Content-Type: application/json" -d "@requests/new-task.json" localhost:3000/tasks
+curl.exe -i -X POST -H "x-user-id: 2" -H "Content-Type: application/json" -d "@requests/new-task.json" localhost:3000/tasks
 curl.exe -i -X DELETE -H "x-user-id: 2" localhost:3000/tasks/2
-curl.exe -i -X DELETE -H "x-user-id: 1" localhost:3000/tasks/2
+curl.exe -i -H "x-user-id: 1" localhost:3000/reports/stats
 ```
 
-The first `DELETE` gets 403 (the owner is not a global admin), the second one 200. On Windows, `curl.exe`
-skips the PowerShell `curl` alias. On macOS and Linux, type `curl` instead.
+The member gets 403 on `POST` (no create rule) and the owner 201. The owner may now delete task 2 in their
+own project. `/reports/stats` has no policy, so it is 403 even for the admin. On Windows, `curl.exe` skips
+the PowerShell `curl` alias. On macOS and Linux, type `curl` instead.
 
 ## The x-user-id header
 
@@ -67,11 +71,12 @@ The data lives in memory. Every restart brings the seed data back.
 | Method | Path | Notes |
 |---|---|---|
 | `GET` | `/` | public, returns `Hello World!` |
-| `GET` | `/tasks` | all tasks; optional `?status=TODO`, `IN_PROGRESS` or `DONE` |
-| `GET` | `/tasks/:id` | one task, 404 if it does not exist |
-| `POST` | `/tasks` | body `{ "title", "projectId", "assigneeId"? }`; new tasks start as `TODO` |
-| `PATCH` | `/tasks/:id` | body with any of `title`, `status`, `assigneeId`; only sent fields change |
-| `DELETE` | `/tasks/:id` | global `ADMIN` only (roles guard); returns the deleted task |
+| `GET` | `/tasks` | policy `read Task`; optional `?status=TODO`, `IN_PROGRESS` or `DONE` |
+| `GET` | `/tasks/:id` | policy `read Task`; 404 if the task does not exist |
+| `POST` | `/tasks` | policy `create Task`; body `{ "title", "projectId", "assigneeId"? }`, starts as `TODO` |
+| `PATCH` | `/tasks/:id` | policy `update Task`; any of `title`, `status`, `assigneeId`; only sent fields change |
+| `DELETE` | `/tasks/:id` | policy `delete Task`; returns the deleted task |
+| `GET` | `/reports/stats` | no policy on purpose: always 403 |
 
 ## Validation
 
@@ -81,6 +86,22 @@ A global `ValidationPipe` with `whitelist` and `forbidNonWhitelisted` answers 40
 - `PATCH /tasks/:id`: `title` (non-empty string), `status` (`TODO`, `IN_PROGRESS` or `DONE`) and
   `assigneeId` (integer, or `null` to unassign). `null` for `title` or `status` is refused.
 - `projectId` is not accepted on `PATCH`: moving a task to another project is not a feature.
+
+## How a request is checked
+
+1. `FakeUserGuard` loads the user from `x-user-id` (401 if missing or unknown).
+2. `PoliciesGuard` builds the ability with `CaslAbilityFactory`, stores it on the request (read it in a
+   handler with `@CurrentAbility()`) and runs the route's `@CheckPolicies(...)` handlers.
+3. A route with no `@CheckPolicies(...)` is refused with 403 "No policy on this route". `@Public()` routes
+   skip both guards.
+
+Both guards are registered as `APP_GUARD` in `AppModule`, `FakeUserGuard` first.
+
+```ts
+@Patch(':id')
+@CheckPolicies((a) => a.can('update', 'Task'))
+update(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateTaskDto) { ... }
+```
 
 ## Access rules
 
@@ -139,13 +160,14 @@ false
 
 ```
 src/
-  auth/    FakeUserGuard, RolesGuard, @Public(), @Roles(), @CurrentUser()
-  casl/    ability types, ability factory and its unit tests
-  data/    types and seed data
-  users/   UsersService: users and project memberships
-  tasks/   controller, service and DTOs
-requests/  JSON bodies for curl
-scratch/   CASL playground
+  auth/     FakeUserGuard, @Public(), @CurrentUser()
+  casl/     ability types and factory, PoliciesGuard, @CheckPolicies(), @CurrentAbility()
+  data/     types and seed data
+  users/    UsersService: users and project memberships
+  tasks/    controller, service and DTOs
+  reports/  a route with no policy, to show deny by default
+requests/   JSON bodies for curl
+scratch/    CASL playground
 ```
 
 ## Scripts
