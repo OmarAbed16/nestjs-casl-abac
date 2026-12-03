@@ -251,9 +251,9 @@ scratch/    CASL playground
 | `npm test` | runs the unit tests once (Vitest) |
 | `npm run test:e2e` | runs the end-to-end tests once |
 
-## Security notes
+## Security checklist
 
-Things worth keeping in mind when this pattern moves into a real app.
+17 things to check when this pattern moves into a real app.
 
 1. **Check the record, not only the type.** A guard runs before the record is loaded, so it can only ask
    "can I update *some* task?". Check the real record in the service.
